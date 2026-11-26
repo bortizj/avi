@@ -1,0 +1,150 @@
+conda env create -p .\.conda -f environment.yml
+
+conda env update -p .\.conda -f environment.yml --prune
+
+conda env remove -p .\.conda
+
+.vscode/settings.json
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}\\.conda\\python.exe",
+  "python.condaPath": "${env:USERPROFILE}\\anaconda3\\Scripts\\conda.exe",
+  "python.terminal.activateEnvironment": true,
+  "python.envFile": "${workspaceFolder}\\.env",
+
+  "terminal.integrated.defaultProfile.windows": "Command Prompt",
+  "terminal.integrated.env.windows": {
+    "PATH": "${workspaceFolder}\\.conda;${workspaceFolder}\\.conda\\Library\\mingw-w64\\bin;${workspaceFolder}\\.conda\\Library\\usr\\bin;${workspaceFolder}\\.conda\\Library\\bin;${workspaceFolder}\\.conda\\Scripts;${env:PATH}"
+  },
+
+  "jupyter.interactiveWindow.textEditor.executeSelection": true,
+  "jupyter.interactiveWindow.creationMode": "perFile",
+  "jupyter.notebookFileRoot": "${workspaceFolder}",
+
+  "files.watcherExclude": {
+    "**/.conda/**": true
+  },
+  "search.exclude": {
+    "**/.conda/**": true
+  },
+  "python.analysis.exclude": [
+    "**/.conda/**"
+  ]
+}
+
+.vscode/launch.json
+
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Python: Current File",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}\\.conda\\python.exe",
+      "env": {
+        "PATH": "${workspaceFolder}\\.conda;${workspaceFolder}\\.conda\\Library\\mingw-w64\\bin;${workspaceFolder}\\.conda\\Library\\usr\\bin;${workspaceFolder}\\.conda\\Library\\bin;${workspaceFolder}\\.conda\\Scripts;${env:PATH}"
+      }
+    }
+  ]
+}
+
+
+@echo off
+cd /d "%~dp0"
+call conda env create -p .conda -f environment.yml || (echo Environment creation failed & exit /b 1)
+"%CD%\.conda\python.exe" -m pip install -e . || (echo pip install failed & exit /b 1)
+set "P=%CD%\.conda"
+> .env echo CONDA_PREFIX=%P%
+>> .env echo PATH=%P%;%P%\Library\mingw-w64\bin;%P%\Library\usr\bin;%P%\Library\bin;%P%\Scripts;${PATH}
+echo Done. Reload VS Code.
+
+
+"""Find the first log file for each timestamp in a folder.
+
+Two filename formats are supported (one per folder, detected automatically):
+
+    format-1:  yyyy-mm-dd-hh-mm-ss-<id>-<anything>.log
+    format-2:  yyyymmdd-hhmmss.<id>-<anything>.log   (or _<anything>)
+
+<id> is an incremental integer. For every distinct timestamp, the file with the
+smallest id is kept.
+"""
+
+from datetime import datetime
+from pathlib import Path
+
+# name -> (length of the timestamp text, strptime pattern, separator before id)
+FORMATS = {
+    "format-1": (19, "%Y-%m-%d-%H-%M-%S", "-"),  # 2026-10-12-10-08-45-637-Top.log
+    "format-2": (15, "%Y%m%d-%H%M%S", "."),      # 20261012-100845.32-RANDOM.log
+}
+
+
+def parse_name(filename, fmt):
+    """Return (timestamp, id) for a file name, or None if it doesn't fit fmt."""
+    ts_len, ts_pattern, separator = FORMATS[fmt]
+    stem = Path(filename).stem  # drop ".log"
+
+    try:
+        timestamp = datetime.strptime(stem[:ts_len], ts_pattern)
+    except ValueError:
+        return None
+
+    rest = stem[ts_len:]
+    if not rest.startswith(separator):
+        return None
+
+    # The id runs until the next "-" or "_" (or the end of the name).
+    id_text = rest[1:].replace("_", "-").partition("-")[0]
+    if not id_text.isdigit():
+        return None
+
+    return timestamp, int(id_text)  # int, so 999 < 1000
+
+
+def detect_format(filenames):
+    """Return the format that fits the most files, or None if none fit."""
+    counts = {
+        fmt: sum(parse_name(f, fmt) is not None for f in filenames)
+        for fmt in FORMATS
+    }
+    best = max(counts, key=counts.get)
+    return best if counts[best] else None
+
+
+def unique_logs_from_names(filenames):
+    """Core logic, working on a list of file names (no disk access)."""
+    log_files = [f for f in filenames if f.lower().endswith(".log")]
+    fmt = detect_format(log_files)
+    if fmt is None:
+        return []
+
+    first_per_ts = {}  # timestamp -> (id, filename)
+    for name in log_files:
+        parsed = parse_name(name, fmt)
+        if parsed is None:
+            continue  # ignore files that don't follow the folder's format
+        timestamp, ident = parsed
+        if timestamp not in first_per_ts or ident < first_per_ts[timestamp][0]:
+            first_per_ts[timestamp] = (ident, name)
+
+    return [first_per_ts[ts][1] for ts in sorted(first_per_ts)]
+
+
+def get_unique_logs(folder_path):
+    """List *.log files in folder_path and return the first log per timestamp."""
+    names = [p.name for p in Path(folder_path).iterdir() if p.is_file()]
+    return unique_logs_from_names(names)
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) != 2:
+        print(f"Usage: python {Path(__file__).name} <folder>")
+        sys.exit(1)
+    for name in get_unique_logs(sys.argv[1]):
+        print(name)
